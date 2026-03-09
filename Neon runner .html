@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Parkour: Ultimate Edition</title>
+    <style>
+        :root { --bg: #050508; --text: #e0e0ff; --accent: #00ffff; }
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background-color: var(--bg); overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: var(--text); user-select: none;
+        }
+        canvas { display: block; width: 100%; height: 100%; }
+        
+        #crt-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.2) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
+            background-size: 100% 3px, 3px 100%;
+            pointer-events: none; z-index: 50; opacity: 0.5;
+        }
+
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; display: flex; flex-direction: column;
+            justify-content: space-between; padding: 20px; box-sizing: border-box; z-index: 100;
+        }
+        .hud-top {
+            display: flex; justify-content: space-between; align-items: flex-start;
+            font-size: 1.2rem; font-weight: bold; text-transform: uppercase;
+            text-shadow: 0 0 10px var(--accent);
+        }
+        .menu-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(5, 5, 8, 0.9); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; pointer-events: auto; z-index: 200;
+            backdrop-filter: blur(8px);
+        }
+        h1 { font-size: 4rem; margin: 0; color: #fff; text-shadow: 0 0 20px var(--accent); }
+        h2 { color: #fa0; font-size: 1.5rem; margin-bottom: 20px; }
+        p { margin-bottom: 30px; text-align: center; color: #888; line-height: 1.5; }
+        button {
+            background: transparent; color: var(--accent); border: 2px solid var(--accent);
+            padding: 12px 30px; font-size: 1.2rem; cursor: pointer; border-radius: 4px;
+            transition: 0.2s; margin: 5px; outline: none;
+        }
+        button:hover { background: var(--accent); color: #000; box-shadow: 0 0 20px var(--accent); }
+        
+        #transition-screen {
+            position: absolute; top: 0; left: -100%; width: 100%; height: 100%;
+            background: #000; z-index: 300; pointer-events: none;
+        }
+        .wipe-anim { animation: wipe 0.8s ease-in-out; }
+        @keyframes wipe { 0% { left: -100%; } 50% { left: 0; } 100% { left: 100%; } }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="crt-overlay"></div>
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        <div class="hud-top">
+            <div id="level-display">Level 1</div>
+            <div id="deaths">Deaths: 0</div>
+            <div id="timer">00:00.00</div>
+        </div>
+    </div>
+
+    <div id="transition-screen"></div>
+
+    <div id="main-menu" class="menu-overlay">
+        <h1>NEON ASCENT</h1>
+        <h2>Ultimate Gauntlet</h2>
+        <p>A/D: Move | W/Space: Jump | S: Slide/Fast-Fall<br>Shift: Dash | Esc: Pause</p>
+        <button id="startBtn">Enter the Grid</button>
+        <button id="resetBtn" style="border-color:#f44; color:#f44">Reset Progress</button>
+    </div>
+
+    <div id="pause-menu" class="menu-overlay hidden">
+        <h1>PAUSED</h1>
+        <button id="resumeBtn">Resume</button>
+    </div>
+
+    <div id="win-menu" class="menu-overlay hidden">
+        <h1 style="color: #0f5;">SYSTEM CLEAR</h1>
+        <p id="win-stats"></p>
+        <button id="restartBtn">Play Again</button>
+    </div>
+
+<script>
+/** * AUDIO SFX
+ */
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const playSfx = (f, type, d, v, f2) => {
+    if (audioCtx.state === 'suspended') return;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f, audioCtx.currentTime);
+    if (f2) osc.frequency.exponentialRampToValueAtTime(f2, audioCtx.currentTime + d);
+    g.gain.setValueAtTime(v, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + d);
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + d);
+};
+
+const sfx = {
+    jump: () => playSfx(300, 'square', 0.15, 0.05, 600),
+    dash: () => playSfx(800, 'sawtooth', 0.2, 0.05, 100),
+    slide: () => playSfx(100, 'triangle', 0.3, 0.1),
+    die: () => playSfx(100, 'sawtooth', 0.4, 0.1, 20),
+    win: () => { playSfx(400, 'square', 0.1, 0.05); setTimeout(() => playSfx(600, 'square', 0.3, 0.05), 100); },
+    portal: () => playSfx(500, 'sine', 0.3, 0.1, 1000),
+    hit: () => playSfx(150, 'sine', 0.2, 0.1)
+};
+
+/** * CORE ENGINE
+ */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let w, h, frames = 0;
+
+function resize() {
+    w = canvas.width = window.innerWidth;
+    h = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const keys = {};
+window.addEventListener('keydown', e => {
+    if(["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
+    if(e.key === 'Escape') togglePause();
+    keys[e.key.toLowerCase()] = true;
+    keys[e.code] = true;
+});
+window.addEventListener('keyup', e => {
+    keys[e.key.toLowerCase()] = false;
+    keys[e.code] = false;
+});
+
+// Physics & State
+const GRAVITY = 0.45;
+const FRICTION = 0.82;
+let gameState = 'MENU';
+let currentLevel = parseInt(localStorage.getItem('neon_progress')) || 0;
+let deaths = 0, startTime = 0, runTime = 0;
+let levelData = [], particles = [], projectiles = [], texts = [];
+let spawn = { x: 100, y: 100 }, camera = { x: 0, y: 0, shake: 0 };
+let hasKey = false;
+
+class Entity {
+    constructor(x, y, w, h, type, props = {}) {
+        Object.assign(this, { x, y, w, h, type, props, startX: x, startY: y, active: true, timer: 0 });
+    }
+    update() {
+        if (this.type === 'moving') {
+            let t = frames * (this.props.speed || 0.02);
+            this.x = this.startX + Math.sin(t) * (this.props.rx || 0);
+            this.y = this.startY + Math.cos(t) * (this.props.ry || 0);
+        }
+        if (this.type === 'crumble' && this.shaking) {
+            this.timer--;
+            this.x = this.startX + (Math.random() - 0.5) * 4;
+            if (this.timer <= 0) { this.active = false; this.shaking = false; setTimeout(() => { this.active = true; this.x = this.startX; }, 2000); }
+        }
+        if (this.type === 'turret' && frames % 60 === 0) {
+            projectiles.push({ x: this.x + this.w / 2, y: this.y + this.h / 2, vx: this.props.dx * 6, vy: this.props.dy * 6, life: 200 });
+        }
+    }
+    draw() {
+        if (!this.active) return;
+        ctx.save();
+        ctx.shadowBlur = 10;
+        switch (this.type) {
+            case 'solid': case 'moving': case 'crumble':
+                ctx.fillStyle = this.type === 'crumble' ? '#644' : '#111827';
+                ctx.strokeStyle = this.type === 'crumble' ? '#a75' : '#0ff';
+                ctx.fillRect(this.x, this.y, this.w, this.h);
+                ctx.strokeRect(this.x, this.y, this.w, this.h);
+                break;
+            case 'laser': 
+                ctx.fillStyle = '#f00'; ctx.shadowColor = '#f00';
+                ctx.fillRect(this.x, this.y, this.w, this.h);
+                break;
+            case 'bounce':
+                ctx.fillStyle = '#f90'; ctx.shadowColor = '#f90';
+                ctx.fillRect(this.x, this.y, this.w, this.h);
+                ctx.strokeRect(this.x, this.y, this.w, this.h);
+                break;
+            case 'goal':
+                ctx.fillStyle = 'rgba(0, 255, 100, 0.2)'; ctx.strokeStyle = '#0f5'; ctx.shadowColor = '#0f5';
+                ctx.fillRect(this.x, this.y, this.w, this.h); ctx.strokeRect(this.x, this.y, this.w, this.h);
+                break;
+            case 'portal':
+                ctx.strokeStyle = '#a0f'; ctx.lineWidth = 3; ctx.beginPath();
+                ctx.ellipse(this.x + this.w/2, this.y + this.h/2, this.w/2, this.h/2, frames*0.05, 0, Math.PI*2); ctx.stroke();
+                break;
+            case 'antigrav':
+                ctx.fillStyle = 'rgba(255, 0, 255, 0.1)'; ctx.fillRect(this.x, this.y, this.w, this.h);
+                break;
+            case 'key':
+                ctx.fillStyle = '#ff0'; ctx.fillRect(this.x + this.w/4, this.y, this.w/2, this.h);
+                break;
+            case 'door':
+                ctx.fillStyle = '#440'; ctx.strokeStyle = '#ff0'; ctx.strokeRect(this.x, this.y, this.w, this.h);
+                ctx.fillRect(this.x, this.y, this.w, this.h);
+                break;
+        }
+        ctx.restore();
+    }
+}
+
+const levels = [
+    // L1: Intro
+    () => {
+        spawn = { x: 50, y: 300 };
+        texts = [{ x: 150, y: 200, t: "W / SPACE TO JUMP" }, { x: 450, y: 200, t: "DOUBLE JUMP ACTIVE" }];
+        levelData = [
+            new Entity(0, 400, 600, 100, 'solid'),
+            new Entity(750, 400, 200, 100, 'solid'),
+            new Entity(1050, 300, 100, 200, 'goal')
+        ];
+    },
+    // L2: The Dash
+    () => {
+        spawn = { x: 50, y: 350 };
+        texts = [{ x: 200, y: 250, t: "SHIFT TO DASH" }];
+        levelData = [
+            new Entity(0, 450, 300, 50, 'solid'),
+            new Entity(600, 450, 300, 50, 'solid'),
+            new Entity(1000, 350, 100, 200, 'goal'),
+            new Entity(0, 600, 2000, 50, 'laser')
+        ];
+    },
+    // L3: The Slide
+    () => {
+        spawn = { x: 50, y: 350 };
+        texts = [{ x: 250, y: 250, t: "HOLD S TO SLIDE BOOST" }];
+        levelData = [
+            new Entity(0, 450, 500, 50, 'solid'),
+            new Entity(200, 320, 300, 20, 'solid'), // Ceiling
+            new Entity(650, 450, 200, 50, 'solid'),
+            new Entity(950, 350, 100, 200, 'goal'),
+            new Entity(0, 600, 2000, 50, 'laser')
+        ];
+    },
+    // L4: Bouncy Industry
+    () => {
+        spawn = { x: 50, y: 350 };
+        levelData = [
+            new Entity(0, 450, 200, 50, 'solid'),
+            new Entity(350, 300, 50, 200, 'bounce'),
+            new Entity(550, 200, 200, 50, 'solid'),
+            new Entity(850, 200, 100, 50, 'crumble'),
+            new Entity(1050, 100, 100, 200, 'goal')
+        ];
+    },
+    // L5: Laser Hall
+    () => {
+        spawn = { x: 50, y: 350 };
+        levelData = [
+            new Entity(0, 450, 200, 50, 'solid'),
+            new Entity(300, 400, 40, 40, 'moving', { ry: 100, speed: 0.05 }),
+            new Entity(500, 450, 200, 50, 'solid'),
+            new Entity(700, 250, 20, 200, 'laser'),
+            new Entity(900, 450, 200, 50, 'solid'),
+            new Entity(1000, 350, 100, 200, 'goal')
+        ];
+    },
+    // L6: Security Breach
+    () => {
+        spawn = { x: 50, y: 350 };
+        texts = [{ x: 100, y: 250, t: "GRAB KEY" }];
+        levelData = [
+            new Entity(0, 450, 200, 50, 'solid'),
+            new Entity(50, 150, 30, 30, 'key'),
+            new Entity(400, 250, 30, 250, 'door'),
+            new Entity(430, 450, 300, 50, 'solid'),
+            new Entity(600, 350, 100, 200, 'goal')
+        ];
+    },
+    // L7: Inversion
+    () => {
+        spawn = { x: 50, y: 350 };
+        texts = [{ x: 400, y: 300, t: "ANTIGRAVITY" }];
+        levelData = [
+            new Entity(0, 450, 200, 50, 'solid'),
+            new Entity(300, 0, 400, 600, 'antigrav'),
+            new Entity(400, 50, 200, 50, 'solid'), // Ceiling platform
+            new Entity(800, 450, 200, 50, 'solid'),
+            new Entity(900, 350, 100, 200, 'goal')
+        ];
+    },
+    // L8: The Void
+    () => {
+        spawn = { x: 50, y: 350 };
+        levelData = [
+            new Entity(0, 450, 150, 50, 'solid'),
+            new Entity(300, 300, 60, 60, 'portal', { tx: 800, ty: 100 }),
+            new Entity(750, 200, 150, 50, 'solid'),
+            new Entity(1000, 200, 100, 200, 'goal'),
+            new Entity(-100, 600, 3000, 50, 'laser')
+        ];
+    },
+    // L9: Turret Gauntlet
+    () => {
+        spawn = { x: 50, y: 350 };
+        levelData = [
+            new Entity(0, 450, 200, 50, 'solid'),
+            new Entity(400, 200, 40, 40, 'turret', { dx: -1, dy: 0 }),
+            new Entity(400, 450, 300, 50, 'solid'),
+            new Entity(800, 450, 200, 50, 'solid'),
+            new Entity(900, 350, 100, 200, 'goal')
+        ];
+    },
+    // L10: Zenith
+    () => {
+        spawn = { x: 50, y: 450 };
+        levelData = [
+            new Entity(0, 550, 150, 50, 'solid'),
+            new Entity(300, 450, 100, 20, 'crumble'),
+            new Entity(500, 350, 100, 20, 'moving', { rx: 100 }),
+            new Entity(800, 500, 50, 50, 'bounce'),
+            new Entity(1000, 200, 30, 400, 'laser'),
+            new Entity(1200, 550, 200, 50, 'solid'),
+            new Entity(1300, 450, 100, 200, 'goal')
+        ];
+    }
+];
+
+class Player {
+    constructor() {
+        this.reset();
+        this.w = 20; this.h = 40;
+    }
+    reset() {
+        this.x = spawn.x; this.y = spawn.y; this.vx = 0; this.vy = 0;
+        this.grounded = false; this.canDash = true; this.doubleJump = true;
+        this.sliding = false; this.dashing = false; this.dashT = 0;
+        this.dead = false; this.gravityScale = 1; this.portalCooldown = 0;
+    }
+    die() {
+        if(this.dead) return;
+        this.dead = true; sfx.die(); camera.shake = 15;
+        setTimeout(() => { this.reset(); deaths++; }, 600);
+    }
+    update() {
+        if(this.dead) return;
+        if(this.portalCooldown > 0) this.portalCooldown--;
+
+        // Gravity Flip Check
+        this.gravityScale = 1;
+        levelData.forEach(e => {
+            if(e.type === 'antigrav' && this.x < e.x+e.w && this.x+this.w > e.x && this.y < e.y+e.h && this.y+this.h > e.y) this.gravityScale = -1;
+        });
+
+        // Horizontal
+        let move = 0;
+        if(keys['a'] || keys['ArrowLeft']) move -= 1;
+        if(keys['d'] || keys['ArrowRight']) move += 1;
+
+        if(!this.dashing) {
+            this.vx += move * 0.8;
+            this.vx *= FRICTION;
+        }
+
+        // Jump
+        if((keys['w'] || keys['ArrowUp'] || keys['Space']) && !this.jumpDown) {
+            if(this.grounded) {
+                this.vy = -10 * this.gravityScale; this.grounded = false; sfx.jump();
+            } else if(this.doubleJump) {
+                this.vy = -9 * this.gravityScale; this.doubleJump = false; sfx.jump();
+            }
+            this.jumpDown = true;
+        }
+        if(!keys['w'] && !keys['ArrowUp'] && !keys['Space']) this.jumpDown = false;
+
+        // Slide
+        if((keys['s'] || keys['ArrowDown'])) {
+            if(this.grounded && !this.sliding) {
+                this.sliding = true; this.h = 20; this.y += 20 * this.gravityScale;
+                this.vx += move * 12; sfx.slide();
+            } else if(!this.grounded) {
+                this.vy += 1 * this.gravityScale; // Fast fall
+            }
+        } else if(this.sliding) {
+            this.sliding = false; this.h = 40; this.y -= 20 * this.gravityScale;
+        }
+
+        // Dash
+        if(keys['shift'] && this.canDash && !this.dashing) {
+            this.dashing = true; this.canDash = false; this.dashT = 12;
+            this.vx = (move || (this.vx > 0 ? 1 : -1)) * 18;
+            this.vy = 0; sfx.dash();
+        }
+        if(this.dashing) {
+            this.dashT--; this.vy = 0;
+            if(this.dashT <= 0) this.dashing = false;
+        } else {
+            this.vy += GRAVITY * this.gravityScale;
+        }
+
+        // Collisions
+        this.x += this.vx;
+        this.checkCollisions('x');
+        this.y += this.vy;
+        this.grounded = false;
+        this.checkCollisions('y');
+
+        if(this.y > 2000 || this.y < -1000) this.die();
+    }
+    checkCollisions(axis) {
+        levelData.forEach(e => {
+            if(!e.active) return;
+            if(this.x < e.x+e.w && this.x+this.w > e.x && this.y < e.y+e.h && this.y+this.h > e.y) {
+                if(e.type === 'goal') winLevel();
+                if(e.type === 'laser') this.die();
+                if(e.type === 'key') { e.active = false; hasKey = true; sfx.win(); }
+                if(e.type === 'portal' && this.portalCooldown <= 0) {
+                    this.x = e.props.tx; this.y = e.props.ty; this.portalCooldown = 40; sfx.portal();
+                }
+                if(['solid', 'moving', 'crumble', 'door', 'bounce'].includes(e.type)) {
+                    if(e.type === 'door' && hasKey) { e.active = false; sfx.win(); return; }
+                    
+                    if(axis === 'x') {
+                        if(e.type === 'bounce') { this.vx *= -1.5; sfx.hit(); }
+                        else { this.x -= this.vx; this.vx = 0; }
+                    } else {
+                        if(e.type === 'bounce') { this.vy *= -1.2; sfx.hit(); }
+                        else {
+                            this.y -= this.vy;
+                            if((this.vy > 0 && this.gravityScale > 0) || (this.vy < 0 && this.gravityScale < 0)) {
+                                this.grounded = true; this.doubleJump = true; this.canDash = true;
+                            }
+                            this.vy = 0;
+                            if(e.type === 'crumble' && !e.shaking) { e.shaking = true; e.timer = 30; }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    draw() {
+        if(this.dead) return;
+        ctx.fillStyle = '#fff';
+        ctx.shadowBlur = 15; ctx.shadowColor = this.canDash ? '#0ff' : '#f0f';
+        ctx.fillRect(this.x, this.y, this.w, this.h);
+        ctx.shadowBlur = 0;
+    }
+}
+
+const player = new Player();
+
+function winLevel() {
+    if(gameState !== 'PLAYING') return;
+    gameState = 'TRANSITION'; sfx.win();
+    const trans = document.getElementById('transition-screen');
+    trans.classList.add('wipe-anim');
+    setTimeout(() => {
+        currentLevel++;
+        if(currentLevel >= levels.length) {
+            gameState = 'WIN';
+            document.getElementById('win-menu').classList.remove('hidden');
+            document.getElementById('win-stats').innerText = `Deaths: ${deaths} | Time: ${formatTime(runTime)}`;
+        } else {
+            localStorage.setItem('neon_progress', currentLevel);
+            initLevel();
+            gameState = 'PLAYING';
+            trans.classList.remove('wipe-anim');
+        }
+    }, 400);
+}
+
+function initLevel() {
+    levelData = []; projectiles = []; hasKey = false;
+    levels[currentLevel]();
+    player.reset();
+    document.getElementById('level-display').innerText = `Level ${currentLevel + 1}`;
+}
+
+function formatTime(ms) {
+    let s = Math.floor(ms/1000);
+    let m = Math.floor(s/60);
+    return `${String(m).padStart(2,'0')}:${String(s%60).padStart(2,'0')}.${Math.floor((ms%1000)/10)}`;
+}
+
+function togglePause() {
+    if(gameState === 'PLAYING') {
+        gameState = 'PAUSED'; document.getElementById('pause-menu').classList.remove('hidden');
+    } else if(gameState === 'PAUSED') {
+        gameState = 'PLAYING'; document.getElementById('pause-menu').classList.add('hidden');
+    }
+}
+
+function update() {
+    if(gameState === 'PLAYING') {
+        frames++;
+        runTime = Date.now() - startTime;
+        document.getElementById('timer').innerText = formatTime(runTime);
+        player.update();
+        levelData.forEach(e => e.update && e.update());
+        
+        projectiles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy; p.life--;
+            if(player.x < p.x+10 && player.x+player.w > p.x && player.y < p.y+10 && player.y+player.h > p.y) player.die();
+            if(p.life <= 0) projectiles.splice(i, 1);
+        });
+
+        camera.x += (player.x - w/2 - camera.x) * 0.1;
+        camera.y += (player.y - h/2 - camera.y) * 0.1;
+    }
+
+    // Render
+    ctx.fillStyle = '#050508'; ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    let sx = (Math.random()-0.5)*camera.shake;
+    let sy = (Math.random()-0.5)*camera.shake;
+    camera.shake *= 0.9;
+    ctx.translate(-camera.x + sx, -camera.y + sy);
+
+    levelData.forEach(e => e.draw());
+    projectiles.forEach(p => { ctx.fillStyle = '#f44'; ctx.fillRect(p.x, p.y, 10, 10); });
+    
+    ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.font = '20px monospace'; ctx.textAlign = 'center';
+    texts.forEach(t => ctx.fillText(t.t, t.x, t.y));
+
+    player.draw();
+    ctx.restore();
+
+    requestAnimationFrame(update);
+}
+
+document.getElementById('startBtn').addEventListener('click', () => {
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    document.getElementById('main-menu').classList.add('hidden');
+    initLevel();
+    startTime = Date.now();
+    gameState = 'PLAYING';
+});
+
+document.getElementById('resumeBtn').addEventListener('click', togglePause);
+document.getElementById('restartBtn').addEventListener('click', () => location.reload());
+document.getElementById('resetBtn').addEventListener('click', () => {
+    localStorage.removeItem('neon_progress');
+    location.reload();
+});
+
+update();
+</script>
+</body>
+</html>
